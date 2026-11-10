@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia';
 import { ref } from 'vue';
+import { where } from 'firebase/firestore';
 import { getDocById, setDocById, deleteDocById, getCollectionDocs, batchWriteItems } from '@/firebase/db';
 import { getStandardShiftConfig, getStandardShiftQuota } from '@/stores/duties';
 
@@ -1973,12 +1974,52 @@ export const useDutyRulesStore = defineStore('dutyRules', () => {
   async function saveAutoScheduleToDb(slots = [], updatedPointers = null, ruleId = null, deletedSlots = []) {
     loading.value = true;
     try {
-      if (slots && slots.length > 0) {
+      const toDeleteMap = new Map();
+      if (Array.isArray(deletedSlots)) {
+        deletedSlots.forEach(d => {
+          if (d && d.id) toDeleteMap.set(d.id, { id: d.id });
+        });
+      }
+
+      // 針對本次排班涵蓋的所有 (location, dutyDate, shiftId)，自動掃描資料庫中大於本次 quota 的舊殘留席位並一併清除
+      if (Array.isArray(slots) && slots.length > 0) {
+        const shiftQuotaMap = new Map();
+        const generatedIdSet = new Set();
+        const touchedLocations = new Set();
+
+        slots.forEach(s => {
+          if (!s || !s.location || !s.dutyDate || !s.shiftId) return;
+          if (s.id) generatedIdSet.add(s.id);
+          touchedLocations.add(s.location);
+          const key = `${s.location}__${s.dutyDate}__${s.shiftId}`;
+          const q = typeof s.quota === 'number' ? s.quota : (s.slotIndex || 1);
+          const prevMax = shiftQuotaMap.get(key) || 0;
+          if (q > prevMax) shiftQuotaMap.set(key, q);
+        });
+
+        for (const loc of touchedLocations) {
+          const existingDocs = await getCollectionDocs('dutyShifts', [
+            where('location', '==', loc)
+          ]);
+          existingDocs.forEach(doc => {
+            if (!doc || !doc.id || !doc.dutyDate || !doc.shiftId) return;
+            const key = `${loc}__${doc.dutyDate}__${doc.shiftId}`;
+            if (!shiftQuotaMap.has(key)) return;
+            const maxQuota = shiftQuotaMap.get(key);
+            if ((doc.slotIndex || 1) > maxQuota && !generatedIdSet.has(doc.id)) {
+              toDeleteMap.set(doc.id, { id: doc.id });
+            }
+          });
+        }
+
         await batchWriteItems('dutyShifts', slots, 'set');
       }
-      if (deletedSlots && deletedSlots.length > 0) {
-        await batchWriteItems('dutyShifts', deletedSlots, 'delete');
+
+      const finalDeletedSlots = Array.from(toDeleteMap.values());
+      if (finalDeletedSlots.length > 0) {
+        await batchWriteItems('dutyShifts', finalDeletedSlots, 'delete');
       }
+
       if (updatedPointers && Object.keys(updatedPointers).length > 0 && ruleId) {
         const found = rules.value.find(r => r.id === ruleId);
         if (found) {

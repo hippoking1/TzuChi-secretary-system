@@ -1885,24 +1885,36 @@ async function onHospitalScheduleUpdated() {
   }
 }
 
+const previewRangeCurrentDuties = ref([]);
+
 async function runAutoPreview() {
   if (!selectedMonth.value) return;
   try {
     const [year, month] = selectedMonth.value.split('-').map(Number);
     const otherLocations = locationsStore.locationNames.filter(l => l !== selectedLocation.value);
 
-    // 若有自訂排班起訖區間，非同步動態載入涵蓋該區間之所有另一場地與預排醫院志工資料，徹底解決跨月衝突檢測盲區
+    // 若有自訂排班起訖區間，非同步動態載入涵蓋該區間之本場地、所有另一場地與預排醫院志工資料，徹底解決跨月衝突檢測與多餘席位清理盲區
+    let previewCurrentMatrix = matrixList.value || [];
     let previewOtherDuties = otherLocationDuties.value || [];
     let previewHospitalDuties = hospitalLocationDuties.value || [];
 
     if (autoStartDate.value && autoEndDate.value) {
-      const [otherResults, rangeHospDuties] = await Promise.all([
+      const [currentRangeDuties, otherResults, rangeHospDuties] = await Promise.all([
+        dutiesStore.getDutyScheduleByRange(selectedLocation.value, autoStartDate.value, autoEndDate.value),
         Promise.all(otherLocations.map(loc => dutiesStore.getDutyScheduleByRange(loc, autoStartDate.value, autoEndDate.value))),
         dutiesStore.getHospitalVolunteerScheduleByRange(
           autoStartDate.value,
           autoEndDate.value
         )
       ]);
+      if (Array.isArray(currentRangeDuties) && currentRangeDuties.length > 0) {
+        const currMap = new Map();
+        currentRangeDuties.forEach(d => { if (d.id) currMap.set(d.id, d); });
+        previewCurrentMatrix.forEach(d => { if (d.id) currMap.set(d.id, d); });
+        previewCurrentMatrix = Array.from(currMap.values());
+      }
+      previewRangeCurrentDuties.value = previewCurrentMatrix;
+
       const rangeDuties = (otherResults || []).flat();
       if (Array.isArray(rangeDuties) && rangeDuties.length > 0) {
         const map = new Map();
@@ -1916,6 +1928,8 @@ async function runAutoPreview() {
         rangeHospDuties.forEach(d => { if (d.id) hMap.set(d.id, d); });
         previewHospitalDuties = Array.from(hMap.values());
       }
+    } else {
+      previewRangeCurrentDuties.value = previewCurrentMatrix;
     }
 
     // 跨月滾動歷史累積數載入（前 1~3 個月各道場出勤帳本）
@@ -1934,7 +1948,7 @@ async function runAutoPreview() {
       month,
       startDate: autoStartDate.value || null,
       endDate: autoEndDate.value || null,
-      currentMatrix: matrixList.value,
+      currentMatrix: previewCurrentMatrix,
       otherLocationDuties: previewOtherDuties,
       hospitalDuties: previewHospitalDuties,
       allMembers: allMembers.value,
@@ -1966,13 +1980,16 @@ async function applyAutoSchedule() {
     const ruleId = autoPreviewResult.value.ruleId || null;
     let deletedSlots = [...(autoPreviewResult.value.deletedSlots || [])];
 
-    // 若為覆蓋模式：將本次排班日期區間與班別下、未包含在本次新生成 slots 中的任何現有舊席位全部標記刪除，徹底杜絕重複席位殘留
+    // 若為覆蓋模式：將本次排班日期區間與班別下、未包含在本次新生成 slots 中的任何現有舊席位全部標記刪除，徹底杜絕跨月大組換小組後殘留多餘席位
     if (overwriteStrategy.value === 'overwrite' && autoStartDate.value && autoEndDate.value) {
       const generatedIds = new Set(slots.map(s => s.id));
       const targetRule = availableAutoRules.value.find(r => r.id === selectedAutoRuleId.value);
       const targetShiftId = targetRule?.shiftId;
+      const sourceDuties = (previewRangeCurrentDuties.value && previewRangeCurrentDuties.value.length > 0)
+        ? previewRangeCurrentDuties.value
+        : matrixList.value;
 
-      matrixList.value.forEach(m => {
+      sourceDuties.forEach(m => {
         if (m.id && m.dutyDate >= autoStartDate.value && m.dutyDate <= autoEndDate.value) {
           const shiftMatches = !targetShiftId || m.shiftId === targetShiftId || (targetShiftId === 'YL_M' && (m.shiftId === 'YL_M1' || m.shiftId === 'YL_M2'));
           if (shiftMatches && !generatedIds.has(m.id)) {

@@ -50,13 +50,96 @@ export const useDutiesStore = defineStore('duties', () => {
     return found ? found.timeRange : '';
   }
 
+  /**
+   * 過濾並自動清理資料庫中因跨月重排（大組換小組）而殘留的過期高序號席位
+   * 例如：原排 3 人組 (slot 1~3)，後重排覆蓋為 2 人組 (slot 1~2, quota=2)，舊的 slot 3 即為過期殘留席位
+   */
+  function sanitizeAndCleanStaleDutySlots(rawList = []) {
+    if (!Array.isArray(rawList) || rawList.length === 0) return [];
+
+    // 1. 先依業務唯一鍵 (location + dutyDate + shiftId + slotIndex) 去重
+    const uniqueMap = new Map();
+    const staleToDelete = [];
+
+    rawList.forEach(item => {
+      if (!item || !item.location || !item.dutyDate || !item.shiftId) return;
+      if (item.location === '醫院志工' || item.location === '醫院志工模板') {
+        uniqueMap.set(item.id || `${item.location}_${item.dutyDate}_${Math.random()}`, item);
+        return;
+      }
+      const bizKey = `${item.location}__${item.dutyDate}__${item.shiftId}__${item.slotIndex || 1}`;
+      if (!uniqueMap.has(bizKey)) {
+        uniqueMap.set(bizKey, item);
+      } else {
+        const current = uniqueMap.get(bizKey);
+        const expectedPrefix = `${item.location}_`;
+        const itemMatches = item.id && item.id.startsWith(expectedPrefix);
+        const currentMatches = current.id && current.id.startsWith(expectedPrefix);
+        const itemTime = item.updatedAt?.toMillis?.() || 0;
+        const currTime = current.updatedAt?.toMillis?.() || 0;
+
+        if ((!currentMatches && itemMatches) || (itemMatches === currentMatches && itemTime > currTime)) {
+          if (current.id) staleToDelete.push({ id: current.id });
+          uniqueMap.set(bizKey, item);
+        } else {
+          if (item.id) staleToDelete.push({ id: item.id });
+        }
+      }
+    });
+
+    const deduped = Array.from(uniqueMap.values());
+
+    // 2. 依 (location + dutyDate + shiftId) 分組檢查是否有超過當期 quota 之舊殘留席位
+    const shiftGroups = new Map();
+    const validList = [];
+
+    deduped.forEach(item => {
+      if (item.location === '醫院志工' || item.location === '醫院志工模板') {
+        validList.push(item);
+        return;
+      }
+      const groupKey = `${item.location}__${item.dutyDate}__${item.shiftId}`;
+      if (!shiftGroups.has(groupKey)) shiftGroups.set(groupKey, []);
+      shiftGroups.get(groupKey).push(item);
+    });
+
+    for (const slots of shiftGroups.values()) {
+      slots.sort((a, b) => (a.slotIndex || 0) - (b.slotIndex || 0));
+      const slot1 = slots.find(s => s.slotIndex === 1) || slots[0];
+      if (!slot1) continue;
+
+      const activeQuota = typeof slot1.quota === 'number' ? slot1.quota : null;
+      const slot1Time = slot1.updatedAt?.toMillis?.() || 0;
+
+      slots.forEach(s => {
+        const sTime = s.updatedAt?.toMillis?.() || 0;
+        const isOlderRun = slot1Time > 0 && sTime > 0 && (slot1Time - sTime > 5000);
+        const exceedsQuota = activeQuota !== null && (s.slotIndex || 1) > activeQuota;
+
+        // 若席位序號超過第一席所記錄的當期組別人數上限 (quota)，且更新時間明顯早於第一席（或 quota 與第一席不一致），判定為跨組殘留席位
+        if (exceedsQuota && (isOlderRun || (typeof s.quota === 'number' && s.quota !== activeQuota))) {
+          if (s.id) staleToDelete.push({ id: s.id });
+        } else {
+          validList.push(s);
+        }
+      });
+    }
+
+    if (staleToDelete.length > 0) {
+      batchWriteItems('dutyShifts', staleToDelete, 'delete').catch(() => {});
+    }
+
+    return validList;
+  }
+
   async function fetchDutySchedule(location, year, month) {
     loading.value = true;
     try {
       const prefix = `${year}-${String(month).padStart(2, '0')}`;
-      const list = await getCollectionDocs('dutyShifts', [
+      const rawList = await getCollectionDocs('dutyShifts', [
         where('location', '==', location)
       ]);
+      const list = sanitizeAndCleanStaleDutySlots(rawList);
       const mapped = list
         .filter(d => (d.dutyDate || '').startsWith(prefix))
         .map(d => ({
@@ -80,9 +163,10 @@ export const useDutiesStore = defineStore('duties', () => {
    */
   async function getDutyScheduleByRange(location, startDate, endDate) {
     try {
-      const list = await getCollectionDocs('dutyShifts', [
+      const rawList = await getCollectionDocs('dutyShifts', [
         where('location', '==', location)
       ]);
+      const list = sanitizeAndCleanStaleDutySlots(rawList);
       return list
         .filter(d => {
           if (!d.dutyDate) return false;
@@ -162,7 +246,8 @@ export const useDutiesStore = defineStore('duties', () => {
       const startMonth = String(startObj.getMonth() + 1).padStart(2, '0');
       const startStr = `${startYear}-${startMonth}-01`;
 
-      const allDocs = await getCollectionDocs('dutyShifts');
+      const rawDocs = await getCollectionDocs('dutyShifts');
+      const allDocs = sanitizeAndCleanStaleDutySlots(rawDocs);
       const counts = new Map();
 
       allDocs.forEach(d => {
@@ -309,22 +394,35 @@ export const useDutiesStore = defineStore('duties', () => {
       if (deletedSlots && deletedSlots.length > 0) {
         await batchWriteItems('dutyShifts', deletedSlots, 'delete');
       }
-      const cleanedItems = dutyList.map(item => ({
-        id: item.id || `${location}_${item.dutyDate}_${item.shiftId}_${item.slotIndex}`,
-        location: location,
-        dutyDate: item.dutyDate,
-        shiftId: item.shiftId,
-        shiftLabel: item.shiftLabel,
-        shiftStart: item.shiftStart || '',
-        shiftEnd: item.shiftEnd || '',
-        timeRange: item.timeRange || getShiftTimeRange(location, item.shiftId, item.shiftLabel),
-        slotIndex: item.slotIndex,
-        genderType: item.genderType,
-        isWeekend: item.isWeekend || false,
-        memberId: item.memberId || '',
-        memberName: item.memberName || '',
-        status: item.memberName ? '已排班' : '未指派'
-      }));
+
+      // 統計同日同班別的總席位數，確保手動增減席位後儲存時，所有席位的 quota 與 updatedAt 完全一致
+      const shiftSlotCounts = new Map();
+      dutyList.forEach(item => {
+        const key = `${item.dutyDate}__${item.shiftId}`;
+        shiftSlotCounts.set(key, (shiftSlotCounts.get(key) || 0) + 1);
+      });
+
+      const cleanedItems = dutyList.map(item => {
+        const key = `${item.dutyDate}__${item.shiftId}`;
+        const dynamicQuota = shiftSlotCounts.get(key) || item.quota || 1;
+        return {
+          id: item.id || `${location}_${item.dutyDate}_${item.shiftId}_${item.slotIndex}`,
+          location: location,
+          dutyDate: item.dutyDate,
+          shiftId: item.shiftId,
+          shiftLabel: item.shiftLabel,
+          shiftStart: item.shiftStart || '',
+          shiftEnd: item.shiftEnd || '',
+          timeRange: item.timeRange || getShiftTimeRange(location, item.shiftId, item.shiftLabel),
+          quota: dynamicQuota,
+          slotIndex: item.slotIndex,
+          genderType: item.genderType,
+          isWeekend: item.isWeekend || false,
+          memberId: item.memberId || '',
+          memberName: item.memberName || '',
+          status: item.memberName ? '已排班' : '未指派'
+        };
+      });
 
       await batchWriteItems('dutyShifts', cleanedItems, 'set');
       await fetchDutySchedule(location, year, month);
