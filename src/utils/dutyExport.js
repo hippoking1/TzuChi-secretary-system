@@ -1,4 +1,5 @@
 import * as XLSX from 'xlsx';
+import { SolarDay } from 'tyme4ts';
 
 const DAYS_OF_WEEK = ['週日', '週一', '週二', '週三', '週四', '週五', '週六'];
 const DAYS_SHORT = ['日', '一', '二', '三', '四', '五', '六'];
@@ -19,29 +20,31 @@ export function getDayOfWeekShort(dateStr) {
 
 /**
  * 取得對應國曆日期的農曆顯示文字（比照 2026宜蘭園區值班 委員.pdf 官方規格）
- * - 初一顯示農曆月名 (如 正月、二月、閏二月、臘月)
- * - 初二起顯示月/日 (如 1/13、2/2)
+ * - 採用 tyme4ts 壽星天文曆精準換算（符合台灣中央氣象署 / 香港天文台 / GB/T 33661-2017 標準）
+ *   避免瀏覽器原生 Intl.DateTimeFormat('zh-TW-u-ca-chinese') 因 ICU 近似合朔演算法在 2027/2/6 (23:56 CST) 等近午夜朔日產生偏移
+ * - 初一顯示農曆月名 (如 正月、二月、閏五月、冬月、臘月)
+ * - 初二起顯示月/日 (如 1/13、2/2、閏5/2)
  * - 特殊節日顯示如 5/5端午、8/15中秋
  */
 export function getLunarDateText(dateStr) {
   if (!dateStr) return '';
   const [y, m, d] = dateStr.split('-').map(Number);
-  const dateObj = new Date(y, m - 1, d);
+  if (!y || !m || !d) return '';
   try {
-    const formatter = new Intl.DateTimeFormat('zh-TW-u-ca-chinese', { month: 'numeric', day: 'numeric' });
-    const parts = formatter.formatToParts(dateObj);
-    const lMonth = parts.find(p => p.type === 'month')?.value || '';
-    const lDay = parts.find(p => p.type === 'day')?.value || '';
-    if (lDay === '1' || lDay === '01') {
+    const lunarDay = SolarDay.fromYmd(y, m, d).getLunarDay();
+    const lunarMonth = lunarDay.getLunarMonth();
+    const lMonth = lunarMonth.getMonth();
+    const lDay = lunarDay.getDay();
+    const isLeap = lunarMonth.isLeap();
+
+    if (lDay === 1) {
       const monthNames = ['', '正月', '二月', '三月', '四月', '五月', '六月', '七月', '八月', '九月', '十月', '冬月', '臘月'];
-      const isLeap = lMonth.includes('閏');
-      const mNum = parseInt(lMonth.replace('閏', ''), 10);
-      const name = monthNames[mNum] || `${mNum}月`;
+      const name = monthNames[lMonth] || `${lMonth}月`;
       return isLeap ? `閏${name}` : name;
     }
-    if (lMonth === '5' && lDay === '5') return '5/5端午';
-    if (lMonth === '8' && lDay === '15') return '8/15中秋';
-    return `${lMonth}/${lDay}`;
+    if (!isLeap && lMonth === 5 && lDay === 5) return '5/5端午';
+    if (!isLeap && lMonth === 8 && lDay === 15) return '8/15中秋';
+    return `${isLeap ? '閏' : ''}${lMonth}/${lDay}`;
   } catch {
     return '';
   }

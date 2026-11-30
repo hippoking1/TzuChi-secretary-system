@@ -78,6 +78,7 @@
   * **和氣篩選機制**：可自選「全部和氣」或個別和氣（和氣一、和氣二、和氣三、和氣四），亦支援一鍵批次產出各和氣獨立檔案。
   * **眾別彈性篩選 (全新 ✨)**：匯出時可自由選擇「全部志工 (男眾+女眾)」、「僅男眾 (男眾班)」或「僅女眾 (女眾班)」，名冊工作表、檔名與表頭標題精準自動標記眾別標籤，便於組隊個別掌握名冊。
   * **依「互愛及協力」獨立分頁**：Excel 檔案內除總表外，自動依各「互愛-協力」建立獨立 Worksheet 工作表；PDF 則依協力分頁排版與出勤簽章欄，幹部可直接列印發送。
+  * **精準天文農曆對照 (`tyme4ts`)**：月曆式 PDF 值班表改採 `tyme4ts` 壽星天文曆引擎（對齊台灣中央氣象署 / 香港天文台 / GB/T 33661-2017 標準），徹底根除瀏覽器原生 `Intl` ICU 近似演算法在 2027 年春節（合朔 2/6 23:56 CST）與 2030 年春節等近午夜朔日產生之農曆偏移問題，並正確處理閏月節日判定。
   * **多入口支援**：前台值班查詢 (`/duty-search`)、後台值班月曆 (`/admin/duty-schedule`) 及資料匯出中心 (`/admin/export`) 皆可隨時一鍵匯出。
 * **眾別智能過濾**：自動依男眾/女眾別過濾志工名單，快速完成每月輪值排班。
 * **每日 08:30 LINE 綜合行程推播提醒**：Cloud Scheduler 每日定時向明日值班志工發送提醒推播。
@@ -160,6 +161,7 @@
 | **樣式系統** | 慈濟品牌 CSS 規範 + Tailwind CSS 實用類 | 琉璃藍、環保綠、智慧紫、莊嚴金 |
 | **離線支援** | Vite PWA (Workbox) + IndexedDB | 離線點名與無感自動更新 |
 | **試算表處理** | SheetJS (`xlsx`) | 瀏覽器端多工作頁 Excel 試算表生成與匯出 |
+| **農曆換算引擎** | `tyme4ts` (壽星天文曆) | 精準天文合朔農曆換算（符合中央氣象署 / 香港天文台標準），跨瀏覽器零時區與 ICU 偏移 |
 | **雲端資料庫** | Google Cloud Firestore | NoSQL 雲端資料庫，支援 Transaction 防超額與調班原子更新 |
 | **雲端函式** | Firebase Cloud Functions v2 (Node.js 22) | LINE Webhook、調班原子交易、定時排程推播與 Sheets 備份 |
 | **定時排程** | Google Cloud Scheduler | 每日 08:00 值班提醒 / 08:30 活動提醒 / 20:30 調班過期清理 |
@@ -197,6 +199,7 @@ tzuchi-secretary-system/
 │   ├── stores/                 # Pinia Stores (auth, events, registrations, members, orgs, duty, meetings)
 │   ├── styles/                 # 全域樣式與色彩變數
 │   ├── utils/
+│   │   ├── dutyExport.js       # 道場值班表 Excel / 標準月曆 PDF 匯出與精準農曆換算
 │   │   └── excelExport.js      # 多工作頁 (依協力分頁) Excel 匯出核心邏輯
 │   ├── views/
 │   │   ├── public/             # 前台頁面 (活動列表、詳情、報名、個人報名查詢、值班查詢、LINE綁定)
