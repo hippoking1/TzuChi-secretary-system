@@ -386,7 +386,7 @@ export function exportDutyScheduleToExcel({
     item.shiftLabel,
     item.timeRange || '',
     item.genderType,
-    item.memberName,
+    item.displayName || item.cleanMemberName || item.memberName,
     item.heqi,
     item.huai,
     item.xieli,
@@ -457,7 +457,7 @@ export function exportDutyScheduleToExcel({
       item.shiftLabel,
       item.timeRange || '',
       item.genderType,
-      item.memberName,
+      item.displayName || item.cleanMemberName || item.memberName,
       ''
     ]);
 
@@ -724,10 +724,34 @@ export function printDutySchedulePdf({
       genderTypes.push(targetGender);
     }
 
+    const getShiftGroupKey = (item) => item.shiftId || item.timeRange || item.shiftLabel || 'DEFAULT';
+
+    const extractStartTime = (timeRange = '', shiftStart = '') => {
+      if (shiftStart) return shiftStart;
+      const m = String(timeRange).match(/^(\d{1,2}:\d{2})/);
+      return m ? m[1] : '';
+    };
+
+    const formatArrivalNote = (shiftGroups, locationName) => {
+      if (shiftGroups.length > 1) {
+        const parts = shiftGroups.map(sg => {
+          const label = sg.shiftLabel ? `${sg.shiftLabel} ` : '';
+          return `${label}${sg.timeRange}`;
+        });
+        return `值班時段：${parts.join('、')}，請準時到班.`;
+      }
+      const first = shiftGroups[0];
+      const startTime = first?.shiftStart || extractStartTime(first?.timeRange) || (locationName === '東港聯絡處' ? '08:00' : '08:30');
+      const hour = Number(startTime.split(':')[0]);
+      const period = !Number.isNaN(hour) && hour >= 12 ? '下午' : '上午';
+      return `${period}${startTime}準時到班.`;
+    };
+
     const calendarPages = [];
 
     genderTypes.forEach(gType => {
       const gTitle = gType === '男' ? '慈誠師兄' : '委員師姊';
+      const genderDutiesAll = filteredList.filter(d => d.genderType === gType || !d.genderType);
 
       sortedMonths.forEach(ymStr => {
         const [curYear, curMonth] = ymStr.split('-').map(Number);
@@ -735,9 +759,7 @@ export function printDutySchedulePdf({
         const pageTitle = `${curYear}年${location}${gTitle}值班表`;
 
         // 篩選出該月份、該眾別的 duties
-        const monthDuties = filteredList.filter(d => {
-          return d.dutyDate.startsWith(ymStr) && (d.genderType === gType || !d.genderType);
-        });
+        const monthDuties = genderDutiesAll.filter(d => d.dutyDate.startsWith(ymStr));
 
         // 依日期組織每日席位陣列
         const dayMap = {};
@@ -752,36 +774,123 @@ export function printDutySchedulePdf({
           }
         });
 
-        // 計算席位欄數（宜蘭園區預設 5 欄，東港或男眾預設 4 欄，若單日席位較多則動態擴充）
-        let maxSlotsOnAnyDay = 0;
-        Object.values(dayMap).forEach(list => {
-          if (list.length > maxSlotsOnAnyDay) maxSlotsOnAnyDay = list.length;
-        });
-        const defaultCols = location === '宜蘭園區' ? 5 : (gType === '男' ? 3 : 4);
-        const colCount = Math.max(defaultCols, maxSlotsOnAnyDay);
-
-        // 時段判定 (取 duties 中的 timeRange，若無則採園區預設規格)
-        let effectiveTimeRange = '';
-        const foundWithTime = monthDuties.find(d => d.timeRange);
-        if (foundWithTime) {
-          effectiveTimeRange = foundWithTime.timeRange;
-        } else {
-          if (location === '東港聯絡處') {
-            effectiveTimeRange = '08:00 ~ 13:00';
+        // 彙整此頁涵蓋的所有班次分組（例如宜蘭園區男眾拆分為 YL_M1 16:00~18:30 與 YL_M2 18:30~20:30）
+        const shiftGroupMap = new Map();
+        const sourceForGroups = monthDuties.length > 0 ? monthDuties : genderDutiesAll;
+        sourceForGroups.forEach(item => {
+          const key = getShiftGroupKey(item);
+          if (!shiftGroupMap.has(key)) {
+            const timeRange = item.timeRange || (
+              location === '東港聯絡處'
+                ? (gType === '男' ? '13:00~17:00' : '08:00~13:00')
+                : (gType === '男' ? '16:00~18:30' : '08:30~16:00')
+            );
+            shiftGroupMap.set(key, {
+              key,
+              shiftId: item.shiftId || key,
+              shiftLabel: item.shiftLabel || '',
+              timeRange,
+              shiftStart: extractStartTime(timeRange, item.shiftStart),
+              quota: typeof item.quota === 'number' && item.quota > 0 ? item.quota : null
+            });
           } else {
-            effectiveTimeRange = gType === '男' ? '08:30 ~ 12:30' : '08:30 ~ 16:00';
+            const existing = shiftGroupMap.get(key);
+            if (!existing.timeRange && item.timeRange) {
+              existing.timeRange = item.timeRange;
+              existing.shiftStart = extractStartTime(item.timeRange, item.shiftStart);
+            }
+            if (!existing.shiftLabel && item.shiftLabel) {
+              existing.shiftLabel = item.shiftLabel;
+            }
+            if ((!existing.quota || item.quota > existing.quota) && typeof item.quota === 'number') {
+              existing.quota = item.quota;
+            }
+          }
+        });
+
+        // 若為宜蘭園區男眾班且出現 YL_M1 或 YL_M2 其一，補齊另一班次欄位以維持版面一致
+        if (location === '宜蘭園區' && gType === '男' && (shiftGroupMap.has('YL_M1') || shiftGroupMap.has('YL_M2'))) {
+          if (!shiftGroupMap.has('YL_M1')) {
+            shiftGroupMap.set('YL_M1', {
+              key: 'YL_M1',
+              shiftId: 'YL_M1',
+              shiftLabel: '男眾班(一)',
+              timeRange: '16:00~18:30',
+              shiftStart: '16:00',
+              quota: 2
+            });
+          }
+          if (!shiftGroupMap.has('YL_M2')) {
+            shiftGroupMap.set('YL_M2', {
+              key: 'YL_M2',
+              shiftId: 'YL_M2',
+              shiftLabel: '男眾班(二)',
+              timeRange: '18:30~20:30',
+              shiftStart: '18:30',
+              quota: 2
+            });
           }
         }
 
-        // 起始到班時間
-        const startMatch = effectiveTimeRange.match(/^(\d{1,2}:\d{2})/);
-        const shiftStart = startMatch ? startMatch[1] : (location === '東港聯絡處' ? '08:00' : '08:30');
+        // 若當月完全無班次紀錄，建立預設單一班次分組
+        if (shiftGroupMap.size === 0) {
+          const fallbackRange = location === '東港聯絡處'
+            ? (gType === '男' ? '13:00~17:00' : '08:00~13:00')
+            : (gType === '男' ? '16:00~18:30' : '08:30~16:00');
+          shiftGroupMap.set('DEFAULT', {
+            key: 'DEFAULT',
+            shiftId: 'DEFAULT',
+            shiftLabel: '',
+            timeRange: fallbackRange,
+            shiftStart: extractStartTime(fallbackRange),
+            quota: null
+          });
+        }
 
-        // 服儀說明 (5~10月著短袖八正道+背心，11~4月著八正道+外套+背心)
+        // 依起始時間 -> 班次代碼排序，確保早班在左、晚班在右
+        const shiftGroups = Array.from(shiftGroupMap.values()).sort((a, b) => {
+          const cmpStart = (a.shiftStart || '').localeCompare(b.shiftStart || '');
+          if (cmpStart !== 0) return cmpStart;
+          return (a.shiftId || '').localeCompare(b.shiftId || '');
+        });
+
+        const isMultiShift = shiftGroups.length > 1;
+
+        // 計算每個班次分組所需欄數（多班次各自依 quota / 實際最大人數；單班次沿用原預設欄數）
+        shiftGroups.forEach(sg => {
+          let maxInGroup = 0;
+          Object.values(dayMap).forEach(list => {
+            const cnt = list.filter(item => getShiftGroupKey(item) === sg.key).length;
+            if (cnt > maxInGroup) maxInGroup = cnt;
+          });
+          const defaultGroupCols = isMultiShift
+            ? (sg.quota || 2)
+            : (location === '宜蘭園區' ? 5 : (gType === '男' ? 3 : 4));
+          sg.colCount = Math.max(defaultGroupCols, maxInGroup);
+        });
+
+        const totalSlotCols = shiftGroups.reduce((sum, sg) => sum + sg.colCount, 0);
+        const arrivalNote = formatArrivalNote(shiftGroups, location);
+
+        // 服儀說明（依眾別與季節分開顯示）
         const isSummer = curMonth >= 5 && curMonth <= 10;
-        const clothesNote = isSummer
-          ? `${String(curMonth).padStart(2, '0')}月穿著八正道, 著志工背心.`
-          : `11月~04月穿著八正道+外套, 著志工背心.`;
+        const clothesNote = gType === '男'
+          ? (isSummer
+            ? '05月~10月穿著短袖打領帶, 著志工背心戴名牌.'
+            : '11月~04月穿著長袖西裝打領帶, 著志工背心戴名牌.')
+          : (isSummer
+            ? `${String(curMonth).padStart(2, '0')}月穿著八正道, 著志工背心.`
+            : '11月~04月穿著八正道+外套, 著志工背心.');
+
+        // 表頭第二列：每個班次分組各自顯示對應班別與時段
+        const timeHeadersHtml = shiftGroups.map((sg, idx) => {
+          const sepCls = idx > 0 ? ' shift-group-start' : '';
+          const multiCls = isMultiShift ? ' th-time-multi' : '';
+          const headerText = isMultiShift && sg.shiftLabel
+            ? `${sg.shiftLabel} ${sg.timeRange}`
+            : sg.timeRange;
+          return `<th colspan="${sg.colCount}" class="th-time${multiCls}${sepCls}">${headerText}</th>`;
+        }).join('');
 
         // 逐日產出橫列
         let rowsHtml = '';
@@ -795,11 +904,15 @@ export function printDutySchedulePdf({
           const dayOfWeekStr = DAYS_SHORT[dayOfWeekIdx];
           const lunarText = getLunarDateText(dateStr);
 
-          const slots = (dayMap[dateStr] || []).sort((a, b) => (a.slotIndex || 0) - (b.slotIndex || 0));
+          const dayAllSlots = (dayMap[dateStr] || []).sort((a, b) => {
+            const cmpShift = (a.shiftId || '').localeCompare(b.shiftId || '');
+            if (cmpShift !== 0) return cmpShift;
+            return (a.slotIndex || 0) - (b.slotIndex || 0);
+          });
 
           // 當日輪值和氣與代碼
           const campusDutyHeqi = getCampusDutyHeqiForDate(dateStr);
-          const dayHeqi = slots[0]?.dutyHeqi || slots[0]?.heqi || campusDutyHeqi;
+          const dayHeqi = dayAllSlots[0]?.dutyHeqi || dayAllSlots[0]?.heqi || campusDutyHeqi;
           const code = getHeqiCode(dayHeqi);
 
           // 和氣代碼出現時機：每月首日、末日、週日、週一、或輪值和氣交替日
@@ -811,16 +924,24 @@ export function printDutySchedulePdf({
 
           const redCls = isWeekend ? 'text-red' : '';
 
+          // 依班次分組填入對應欄位，避免不同班次混排或前班缺員導致後班向左位移
           let slotTds = '';
-          for (let c = 0; c < colCount; c++) {
-            const slot = slots[c];
-            let name = '';
-            if (slot) {
-              name = slot.displayName || slot.cleanMemberName || slot.memberName || '';
-              name = stripTraineeSuffix(name);
+          shiftGroups.forEach((sg, sgIdx) => {
+            const groupSlots = dayAllSlots
+              .filter(item => getShiftGroupKey(item) === sg.key)
+              .sort((a, b) => (a.slotIndex || 0) - (b.slotIndex || 0));
+
+            for (let c = 0; c < sg.colCount; c++) {
+              const slot = groupSlots[c];
+              let name = '';
+              if (slot) {
+                name = slot.displayName || slot.cleanMemberName || slot.memberName || '';
+                name = stripTraineeSuffix(name);
+              }
+              const sepCls = (sgIdx > 0 && c === 0) ? ' shift-group-start' : '';
+              slotTds += `<td class="slot-td${sepCls}">${name || '&nbsp;'}</td>`;
             }
-            slotTds += `<td class="slot-td">${name || '&nbsp;'}</td>`;
-          }
+          });
 
           rowsHtml += `
             <tr class="day-row ${isWeekend ? 'weekend-row' : ''}">
@@ -845,10 +966,10 @@ export function printDutySchedulePdf({
                   <th rowspan="2" class="th-date">國曆</th>
                   <th rowspan="2" class="th-lunar">農曆</th>
                   <th rowspan="2" class="th-day">星期</th>
-                  <th colspan="${colCount + 1}" class="th-group-title">值班志工</th>
+                  <th colspan="${totalSlotCols + 1}" class="th-group-title">值班志工</th>
                 </tr>
                 <tr>
-                  <th colspan="${colCount}" class="th-time">${effectiveTimeRange}</th>
+                  ${timeHeadersHtml}
                   <th class="th-code"></th>
                 </tr>
               </thead>
@@ -860,7 +981,7 @@ export function printDutySchedulePdf({
             <div class="page-footer">
               <div class="footer-top">
                 <div class="footer-left">
-                  <div>1. 上午${shiftStart}準時到班.</div>
+                  <div>1. ${arrivalNote}</div>
                   <div>2. 聯絡提醒隔天值班師兄師姊.</div>
                   <div>3. 值班服儀: ${clothesNote}</div>
                 </div>
@@ -967,6 +1088,15 @@ export function printDutySchedulePdf({
           font-weight: bold;
           letter-spacing: 0.5px;
           padding: 2px;
+        }
+        .duty-sheet thead th.th-time-multi {
+          font-size: 11.5px;
+          background-color: #f3f4f6;
+          padding: 3px 2px;
+        }
+        .duty-sheet th.shift-group-start,
+        .duty-sheet td.shift-group-start {
+          border-left: 2px solid #000000;
         }
         .th-code { width: 26px; }
 
