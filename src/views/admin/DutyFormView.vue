@@ -764,9 +764,9 @@
           <!-- 醫院志工預排狀態與快速管理橫條 -->
           <div class="card p-3 border border-teal-200 bg-teal-50/40 flex items-center justify-between flex-wrap gap-2">
             <div class="text-xs text-teal-900">
-              <strong>🏥 排班優先順序：醫院志工 ＞ 宜蘭園區值班 ＞ 東港聯絡處值班</strong>
+              <strong>🏥 排班優先順序：醫院志工 ＞ 宜蘭園區值班 ＞ 東港聯絡處值班（含跨道場防連週保護）</strong>
               <span class="block text-muted mt-0.5">
-                本月已預排 <strong>{{ hospitalLocationDuties.length }}</strong> 人次醫院志工。若排班日期與醫院志工衝突，系統將自動與同星期後一組對換或順延接替。
+                本月已預排 <strong>{{ hospitalLocationDuties.length }}</strong> 人次醫院志工。遇高優先級衝突採「滑動順延＋跨道場總頻率折抵」，並自動禁止園區與聯絡處連續兩週值班。
               </span>
             </div>
             <button
@@ -781,21 +781,30 @@
           <!-- 衝突檢測與備用人員提示 -->
           <div v-if="autoPreviewResult?.conflicts?.length > 0" class="card conflict-banner p-3 border-amber-300 bg-amber-50/70">
             <h4 class="font-bold text-amber-900 text-sm mb-1 flex items-center gap-1">
-              <span>⚠️ 偵測到 {{ autoPreviewResult.conflicts.length }} 筆排班衝突與自動調換：</span>
+              <span>⚠️ 偵測到 {{ autoPreviewResult.conflicts.length }} 筆排班衝突／防連週自動順延：</span>
             </h4>
             <p class="text-xs text-amber-800 mb-2">
-              依排班衝突處理原則（<strong>優先順序：醫院志工 ＞ 宜蘭園區值班 ＞ 東港聯絡處值班</strong>），已自動與同星期後續組別對換或由順延志工接替！
+              依排班優先順序（<strong>醫院志工 ＞ 宜蘭園區值班 ＞ 東港聯絡處值班</strong>）與<strong>跨道場防連週冷卻護欄</strong>，已自動滑動順延由無連週風險之組別／志工接替！
             </p>
             <ul class="text-xs text-gray-800 pl-4 list-disc space-y-1.5">
               <li v-for="(c, idx) in autoPreviewResult.conflicts" :key="idx">
                 <span class="font-bold text-gray-900 mr-1">【{{ c.dateStr }}】</span>
-                <span v-if="c.isSwapped" class="text-amber-900 font-bold">
-                  ⚠️ 【{{ (c.otherLocation || '').includes('醫院志工') ? '醫院志工' : ((c.otherLocation || '').includes('個人排班') ? '個人彈性限制' : '跨場地') }}衝突自動調換】原定{{ c.originalTeamName }}之成員（{{ c.memberName }}）與{{ c.otherLocation }}衝突，已依規則與同星期後續【{{ c.swappedTeamName }}】對換值班
+                <span v-if="c.isPhaseShiftOffset" class="text-emerald-800 font-bold">
+                  {{ c.notice }}
+                </span>
+                <span v-else-if="c.isCooldownDeferred && c.isSwapped" class="text-blue-900 font-bold">
+                  {{ c.notice }}
+                </span>
+                <span v-else-if="c.isCooldownDeferred" class="text-blue-900 font-bold">
+                  🛡️ 【最小間隔防連週保護】{{ c.suggestAction }}
+                </span>
+                <span v-else-if="c.isSwapped" class="text-amber-900 font-bold">
+                  {{ c.notice || `⚠️ 【跨場地衝突自動調換】原定${c.originalTeamName}之成員（${c.memberName}）與${c.otherLocation}衝突，已改由【${c.swappedTeamName}】接替` }}
                 </span>
                 <span v-else-if="c.isPersonalRule">
                   志工「<strong class="text-primary">{{ c.memberName }}</strong>」設有【{{ c.otherLocation }}：{{ c.otherShift }}】
                   <span v-if="c.replaceName" class="text-emerald-700 font-bold ml-1">
-                    ➔ 已自動由「{{ c.replaceName }}」先行調換代班（原志工於可排日優先補班）
+                    ➔ 已自動由「{{ c.replaceName }}」先行調換代班（原志工於冷卻期滿之可排日優先補班）
                   </span>
                   <span v-else-if="c.suggestAction" class="text-emerald-700 font-bold ml-1">
                     ➔ {{ c.suggestAction }}
@@ -847,7 +856,27 @@
                   </template>
                 </span>
               </h4>
-              <div class="flex items-center gap-2">
+              <div class="flex items-center gap-2 flex-wrap">
+                <span
+                  v-if="autoPreviewResult.fairnessSummary.backToBackCount === 0"
+                  class="badge text-[10px] bg-emerald-100 text-emerald-900 border border-emerald-300 font-bold"
+                  :title="autoPreviewResult.fairnessSummary.minCrossLocationGapDays ? `全場域最小跨道場間隔：${autoPreviewResult.fairnessSummary.minCrossLocationGapDays} 天` : '全場域無連週／同週重複值班'"
+                >
+                  ✅ 跨道場 0 連週{{ autoPreviewResult.fairnessSummary.minCrossLocationGapDays ? ` (最小間隔 ${autoPreviewResult.fairnessSummary.minCrossLocationGapDays} 天)` : '' }}
+                </span>
+                <span
+                  v-else
+                  class="badge badge-danger text-[10px] font-bold"
+                  :title="autoPreviewResult.fairnessSummary.backToBackViolations.map(v => `${v.dateStr} ${v.memberName} (${v.reason})`).join('；')"
+                >
+                  ⚠️ 連週警示: {{ autoPreviewResult.fairnessSummary.backToBackCount }} 筆（組數不足無法避免）
+                </span>
+                <span v-if="autoPreviewResult.fairnessSummary.crossLocationOffsetCount > 0" class="badge badge-info text-[10px]">
+                  高優先級折抵順延: {{ autoPreviewResult.fairnessSummary.crossLocationOffsetCount }} 次
+                </span>
+                <span v-if="autoPreviewResult.fairnessSummary.cooldownDeferredCount > 0" class="badge badge-info text-[10px]">
+                  防連週冷卻順延: {{ autoPreviewResult.fairnessSummary.cooldownDeferredCount }} 次
+                </span>
                 <span v-if="autoPreviewResult.fairnessSummary.historicalCountTotal > 0" class="badge badge-info text-[10px]">
                   前 {{ autoRollingMonths }} 個月歷史累積: {{ autoPreviewResult.fairnessSummary.historicalCountTotal }} 班次
                 </span>
@@ -890,7 +919,7 @@
                 📋 排班預覽明細（預計排定 {{ autoPreviewResult?.scheduledDetails?.length || 0 }} 天）：
               </strong>
               <span class="text-xs text-muted">
-                {{ selectedLocation === '東港聯絡處' ? (currentSelectedAutoRule?.ruleType === 'weekday_weekend_sequential' ? '平日/假日雙軌輪替' : '星期整組循環輪替') : (autoScheduleMode === 'heqi_only' ? '僅和氣二週次' : '全月模式') }} / {{ overwriteStrategy === 'overwrite' ? '覆蓋全部' : '僅填空白' }}
+                {{ selectedLocation === '東港聯絡處' ? (currentSelectedAutoRule?.ruleType === 'weekday_weekend_sequential' ? '平日/假日雙軌輪替' : '星期整組滑動順延輪替') : (autoScheduleMode === 'heqi_only' ? '僅和氣二週次' : '全月模式') }} / {{ overwriteStrategy === 'overwrite' ? '覆蓋全部' : '僅填空白' }}
               </span>
             </div>
 
@@ -906,8 +935,22 @@
                   <span class="badge badge-info">{{ item.dayOfWeek === '0' ? '週日' : '週' + ['日','一','二','三','四','五','六'][Number(item.dayOfWeek)] }}</span>
                   <span class="badge badge-gray">{{ item.heqi }}</span>
                   <strong class="text-gray-700 ml-1">{{ item.teamName }}</strong>
-                  <span v-if="item.swapNotice" class="badge badge-warning text-[11px] font-bold py-0.5 px-2 text-amber-900 border border-amber-300 bg-amber-100" :title="item.swapNotice">
-                    ⚠️ 【{{ (item.conflictLocation || '').includes('醫院志工') ? '醫院志工' : '跨場地' }}衝突自動調換】已與同星期後續【{{ item.swappedTeamName || item.teamName }}】對換
+                  <span
+                    v-if="item.adjustMode === 'phase_shift_offset'"
+                    class="badge text-[11px] font-bold py-0.5 px-2 text-emerald-900 border border-emerald-300 bg-emerald-100"
+                    :title="item.swapNotice"
+                  >
+                    🛡️ 【{{ (item.conflictLocation || '').includes('醫院志工') ? '醫院志工' : '跨道場' }}折抵順延】原{{ item.originalTeamName }}折抵免補，順延由【{{ item.swappedTeamName }}】接替
+                  </span>
+                  <span
+                    v-else-if="item.adjustMode === 'cooldown_defer'"
+                    class="badge text-[11px] font-bold py-0.5 px-2 text-blue-900 border border-blue-300 bg-blue-100"
+                    :title="item.swapNotice"
+                  >
+                    🛡️ 【防連週冷卻順延】原{{ item.originalTeamName }}近期已值班，順延由【{{ item.swappedTeamName }}】接替
+                  </span>
+                  <span v-else-if="item.swapNotice" class="badge badge-warning text-[11px] font-bold py-0.5 px-2 text-amber-900 border border-amber-300 bg-amber-100" :title="item.swapNotice">
+                    ⚠️ 【{{ (item.conflictLocation || '').includes('醫院志工') ? '醫院志工' : '跨場地' }}衝突自動調換】已由【{{ item.swappedTeamName || item.teamName }}】接替
                   </span>
                   <span v-else-if="item.adjustedNotice" class="badge badge-warning text-[10px]" :title="item.adjustedNotice">
                     🔄 {{ item.adjustedNotice }}
@@ -1078,6 +1121,7 @@ import LocationManageModal from '@/components/duty/LocationManageModal.vue';
 import { useDutiesStore } from '@/stores/duties';
 import { useLocationsStore } from '@/stores/locations';
 import { useDutyRulesStore, getRuleQuota, evaluateMemberAvailability, getMemberConstraint, formatMemberConstraintBadge } from '@/stores/dutyRules';
+import { shiftDateStr } from '@/utils/dutySchedulerEngine';
 import { useMembersStore } from '@/stores/members';
 import { useOrgsStore } from '@/stores/orgs';
 import { useToast } from '@/composables/useToast';
@@ -1830,14 +1874,14 @@ watch(selectedLocation, (newLoc) => {
   customStartTeamIndex.value = '';
   customStartWeekdayMember.value = '';
   customStartWeekendMember.value = '';
-  autoBalanceScope.value = 'local';
+  autoBalanceScope.value = 'cross_location';
 });
 
 function onAutoRuleChange() {
   customStartTeamIndex.value = '';
   customStartWeekdayMember.value = '';
   customStartWeekendMember.value = '';
-  autoBalanceScope.value = 'local';
+  autoBalanceScope.value = 'cross_location';
   runAutoPreview();
 }
 
@@ -1849,7 +1893,7 @@ function openAutoScheduleModal() {
   customStartTeamIndex.value = '';
   customStartWeekdayMember.value = '';
   customStartWeekendMember.value = '';
-  autoBalanceScope.value = 'local';
+  autoBalanceScope.value = 'cross_location';
   autoLimitShiftQuota.value = false;
 
   if (selectedLocation.value === '東港聯絡處') {
@@ -1891,63 +1935,58 @@ async function runAutoPreview() {
   if (!selectedMonth.value) return;
   try {
     const [year, month] = selectedMonth.value.split('-').map(Number);
+    const daysInMonth = new Date(year, month, 0).getDate();
+    const effectiveStartDate = autoStartDate.value || `${year}-${String(month).padStart(2, '0')}-01`;
+    const effectiveEndDate = autoEndDate.value || `${year}-${String(month).padStart(2, '0')}-${String(daysInMonth).padStart(2, '0')}`;
     const otherLocations = locationsStore.locationNames.filter(l => l !== selectedLocation.value);
 
-    // 若有自訂排班起訖區間，非同步動態載入涵蓋該區間之本場地、所有另一場地與預排醫院志工資料，徹底解決跨月衝突檢測與多餘席位清理盲區
+    // 跨道場前後各延伸 14 天查詢，徹底消除月初緊接上月底與月底前瞻下月初園區值班之連週盲區
+    const extendedStartDate = shiftDateStr(effectiveStartDate, -14);
+    const extendedEndDate = shiftDateStr(effectiveEndDate, 14);
+
     let previewCurrentMatrix = matrixList.value || [];
     let previewOtherDuties = otherLocationDuties.value || [];
     let previewHospitalDuties = hospitalLocationDuties.value || [];
 
-    if (autoStartDate.value && autoEndDate.value) {
-      const [currentRangeDuties, otherResults, rangeHospDuties] = await Promise.all([
-        dutiesStore.getDutyScheduleByRange(selectedLocation.value, autoStartDate.value, autoEndDate.value),
-        Promise.all(otherLocations.map(loc => dutiesStore.getDutyScheduleByRange(loc, autoStartDate.value, autoEndDate.value))),
-        dutiesStore.getHospitalVolunteerScheduleByRange(
-          autoStartDate.value,
-          autoEndDate.value
-        )
-      ]);
-      if (Array.isArray(currentRangeDuties) && currentRangeDuties.length > 0) {
-        const currMap = new Map();
-        currentRangeDuties.forEach(d => { if (d.id) currMap.set(d.id, d); });
-        previewCurrentMatrix.forEach(d => { if (d.id) currMap.set(d.id, d); });
-        previewCurrentMatrix = Array.from(currMap.values());
-      }
-      previewRangeCurrentDuties.value = previewCurrentMatrix;
-
-      const rangeDuties = (otherResults || []).flat();
-      if (Array.isArray(rangeDuties) && rangeDuties.length > 0) {
-        const map = new Map();
-        previewOtherDuties.forEach(d => { if (d.id) map.set(d.id, d); });
-        rangeDuties.forEach(d => { if (d.id) map.set(d.id, d); });
-        previewOtherDuties = Array.from(map.values());
-      }
-      if (Array.isArray(rangeHospDuties) && rangeHospDuties.length > 0) {
-        const hMap = new Map();
-        previewHospitalDuties.forEach(d => { if (d.id) hMap.set(d.id, d); });
-        rangeHospDuties.forEach(d => { if (d.id) hMap.set(d.id, d); });
-        previewHospitalDuties = Array.from(hMap.values());
-      }
-    } else {
-      previewRangeCurrentDuties.value = previewCurrentMatrix;
-    }
-
-    // 跨月滾動歷史累積數載入（前 1~3 個月各道場出勤帳本）
-    let historicalCounts = new Map();
-    if (autoRollingMonths.value > 0 && autoStartDate.value) {
-      historicalCounts = await dutiesStore.getHistoricalDutyCounts(
-        autoStartDate.value,
+    const [currentRangeDuties, otherResults, rangeHospDuties, histData] = await Promise.all([
+      dutiesStore.getDutyScheduleByRange(selectedLocation.value, effectiveStartDate, effectiveEndDate),
+      Promise.all(otherLocations.map(loc => dutiesStore.getDutyScheduleByRange(loc, extendedStartDate, extendedEndDate))),
+      dutiesStore.getHospitalVolunteerScheduleByRange(extendedStartDate, extendedEndDate),
+      dutiesStore.getHistoricalDutyData(
+        effectiveStartDate,
         autoRollingMonths.value,
         autoIncludeHospitalCredit.value
-      );
+      )
+    ]);
+
+    if (Array.isArray(currentRangeDuties) && currentRangeDuties.length > 0) {
+      const currMap = new Map();
+      currentRangeDuties.forEach(d => { if (d.id) currMap.set(d.id, d); });
+      previewCurrentMatrix.forEach(d => { if (d.id) currMap.set(d.id, d); });
+      previewCurrentMatrix = Array.from(currMap.values());
+    }
+    previewRangeCurrentDuties.value = previewCurrentMatrix;
+
+    const rangeDuties = (otherResults || []).flat();
+    if (Array.isArray(rangeDuties) && rangeDuties.length > 0) {
+      const map = new Map();
+      previewOtherDuties.forEach(d => { if (d.id) map.set(d.id, d); });
+      rangeDuties.forEach(d => { if (d.id) map.set(d.id, d); });
+      previewOtherDuties = Array.from(map.values());
+    }
+    if (Array.isArray(rangeHospDuties) && rangeHospDuties.length > 0) {
+      const hMap = new Map();
+      previewHospitalDuties.forEach(d => { if (d.id) hMap.set(d.id, d); });
+      rangeHospDuties.forEach(d => { if (d.id) hMap.set(d.id, d); });
+      previewHospitalDuties = Array.from(hMap.values());
     }
 
     autoPreviewResult.value = dutyRulesStore.generateAutoSchedule({
       location: selectedLocation.value,
       year,
       month,
-      startDate: autoStartDate.value || null,
-      endDate: autoEndDate.value || null,
+      startDate: effectiveStartDate,
+      endDate: effectiveEndDate,
       currentMatrix: previewCurrentMatrix,
       otherLocationDuties: previewOtherDuties,
       hospitalDuties: previewHospitalDuties,
@@ -1961,7 +2000,10 @@ async function runAutoPreview() {
       balanceScope: autoBalanceScope.value,
       limitShiftQuota: autoLimitShiftQuota.value,
       includeHospitalCredit: autoIncludeHospitalCredit.value,
-      historicalDutyCounts: historicalCounts
+      historicalDutyCounts: histData?.counts || new Map(),
+      historicalDutyDates: histData?.dutyDatesMap || new Map(),
+      minGapDays: 7,
+      preventBackToBackWeeks: true
     });
   } catch (err) {
     console.error('runAutoPreview error:', err);

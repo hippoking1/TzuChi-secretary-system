@@ -231,6 +231,67 @@ export const useDutiesStore = defineStore('duties', () => {
   }
 
   /**
+   * 取得指定日期之前（前 N 個月）的志工實際出勤次數累計與近期出勤日期明細（跨月滾動平衡 + 防連週冷卻帳本）
+   * @param {string} beforeDateStr 基準開始日 'YYYY-MM-DD'
+   * @param {number} monthsBack 往前滾動幾個月計算總班數 (預設 3；即使為 0 仍會讀取前 21 天出勤日期供跨月防連週護欄使用)
+   * @param {boolean} includeHospital 是否納入醫院志工出勤
+   * @returns {Promise<{ counts: Map<string, number>, dutyDatesMap: Map<string, Array<{ dutyDate: string, location: string, shiftLabel: string }>> }>}
+   */
+  async function getHistoricalDutyData(beforeDateStr, monthsBack = 3, includeHospital = false) {
+    const emptyRes = { counts: new Map(), dutyDatesMap: new Map() };
+    if (!beforeDateStr) return emptyRes;
+    try {
+      const [y, m, d] = beforeDateStr.split('-').map(Number);
+      const beforeObj = new Date(y, m - 1, d);
+      // 至少往前 21 天以精準偵測跨月連續兩週／最小間隔保護
+      const cooldownStartObj = new Date(beforeObj.getTime() - 21 * 86400000);
+      const cooldownStartStr = `${cooldownStartObj.getFullYear()}-${String(cooldownStartObj.getMonth() + 1).padStart(2, '0')}-${String(cooldownStartObj.getDate()).padStart(2, '0')}`;
+
+      let countStartStr = beforeDateStr;
+      if (monthsBack > 0) {
+        const startObj = new Date(y, m - 1 - monthsBack, 1);
+        countStartStr = `${startObj.getFullYear()}-${String(startObj.getMonth() + 1).padStart(2, '0')}-01`;
+      }
+
+      const fetchStartStr = countStartStr < cooldownStartStr ? countStartStr : cooldownStartStr;
+
+      const rawDocs = await getCollectionDocs('dutyShifts');
+      const allDocs = sanitizeAndCleanStaleDutySlots(rawDocs);
+      const counts = new Map();
+      const dutyDatesMap = new Map();
+
+      allDocs.forEach(doc => {
+        if (!doc.dutyDate || !doc.memberName) return;
+        if (doc.dutyDate < fetchStartStr || doc.dutyDate >= beforeDateStr) return;
+        if (doc.status === '未指派' || doc.memberName.includes('未指派')) return;
+        if (doc.location === '醫院志工模板') return;
+        if (!includeHospital && doc.location === '醫院志工') return;
+
+        const cleanName = doc.memberName.replace(/[★*☆\s]/g, '').trim();
+        if (!cleanName) return;
+
+        if (monthsBack > 0 && doc.dutyDate >= countStartStr) {
+          counts.set(cleanName, (counts.get(cleanName) || 0) + 1);
+        }
+
+        if (!dutyDatesMap.has(cleanName)) {
+          dutyDatesMap.set(cleanName, []);
+        }
+        dutyDatesMap.get(cleanName).push({
+          dutyDate: doc.dutyDate,
+          location: doc.location || '',
+          shiftLabel: doc.shiftLabel || ''
+        });
+      });
+
+      return { counts, dutyDatesMap };
+    } catch (err) {
+      console.error('getHistoricalDutyData error:', err);
+      return emptyRes;
+    }
+  }
+
+  /**
    * 取得指定日期之前（前 N 個月）的志工實際出勤次數累計（跨月滾動平衡帳本）
    * @param {string} beforeDateStr 基準開始日 'YYYY-MM-DD'
    * @param {number} monthsBack 往前滾動幾個月 (預設 3)
@@ -239,33 +300,8 @@ export const useDutiesStore = defineStore('duties', () => {
    */
   async function getHistoricalDutyCounts(beforeDateStr, monthsBack = 3, includeHospital = false) {
     if (!beforeDateStr || monthsBack <= 0) return new Map();
-    try {
-      const [y, m, d] = beforeDateStr.split('-').map(Number);
-      const startObj = new Date(y, m - 1 - monthsBack, 1);
-      const startYear = startObj.getFullYear();
-      const startMonth = String(startObj.getMonth() + 1).padStart(2, '0');
-      const startStr = `${startYear}-${startMonth}-01`;
-
-      const rawDocs = await getCollectionDocs('dutyShifts');
-      const allDocs = sanitizeAndCleanStaleDutySlots(rawDocs);
-      const counts = new Map();
-
-      allDocs.forEach(d => {
-        if (!d.dutyDate || !d.memberName) return;
-        if (d.dutyDate < startStr || d.dutyDate >= beforeDateStr) return;
-        if (d.status === '未指派' || d.memberName.includes('未指派')) return;
-        if (!includeHospital && d.location === '醫院志工') return;
-
-        const cleanName = d.memberName.replace(/[★*☆\s]/g, '').trim();
-        if (!cleanName) return;
-        counts.set(cleanName, (counts.get(cleanName) || 0) + 1);
-      });
-
-      return counts;
-    } catch (err) {
-      console.error('getHistoricalDutyCounts error:', err);
-      return new Map();
-    }
+    const { counts } = await getHistoricalDutyData(beforeDateStr, monthsBack, includeHospital);
+    return counts;
   }
 
   /**
@@ -486,6 +522,7 @@ export const useDutiesStore = defineStore('duties', () => {
     fetchHospitalVolunteerSchedule,
     fetchAllHospitalVolunteerSchedules,
     getHospitalVolunteerScheduleByRange,
+    getHistoricalDutyData,
     getHistoricalDutyCounts,
     addHospitalVolunteerSchedules,
     deleteHospitalVolunteerSchedules,
