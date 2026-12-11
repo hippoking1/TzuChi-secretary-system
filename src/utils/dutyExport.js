@@ -143,7 +143,7 @@ export function enrichDutyList(duties = [], members = [], orgs = []) {
     }
   });
 
-  const validDuties = duties.filter(d => !!d.memberName);
+  const validDuties = duties.filter(d => !!(d.memberName && String(d.memberName).trim()));
 
   // 第一階段 (Pass 1)：建立每筆基礎組織資料，並統計同班次中已登記明確組織之出勤夥伴
   const shiftPartnerOrgMap = new Map();
@@ -758,8 +758,9 @@ export function printDutySchedulePdf({
         const daysInMonth = new Date(curYear, curMonth, 0).getDate();
         const pageTitle = `${curYear}年${location}${gTitle}值班表`;
 
-        // 篩選出該月份、該眾別的 duties
+        // 篩選出該月份、該眾別的 duties；若該月無此眾別排班則不輸出空白頁
         const monthDuties = genderDutiesAll.filter(d => d.dutyDate.startsWith(ymStr));
+        if (monthDuties.length === 0) return;
 
         // 依日期組織每日席位陣列
         const dayMap = {};
@@ -774,10 +775,9 @@ export function printDutySchedulePdf({
           }
         });
 
-        // 彙整此頁涵蓋的所有班次分組（例如宜蘭園區男眾拆分為 YL_M1 16:00~18:30 與 YL_M2 18:30~20:30）
+        // 彙整此頁實際有排班的所有班次分組（例如宜蘭園區男眾拆分為 YL_M1 16:00~18:30 與 YL_M2 18:30~20:30）
         const shiftGroupMap = new Map();
-        const sourceForGroups = monthDuties.length > 0 ? monthDuties : genderDutiesAll;
-        sourceForGroups.forEach(item => {
+        monthDuties.forEach(item => {
           const key = getShiftGroupKey(item);
           if (!shiftGroupMap.has(key)) {
             const timeRange = item.timeRange || (
@@ -808,45 +808,6 @@ export function printDutySchedulePdf({
           }
         });
 
-        // 若為宜蘭園區男眾班且出現 YL_M1 或 YL_M2 其一，補齊另一班次欄位以維持版面一致
-        if (location === '宜蘭園區' && gType === '男' && (shiftGroupMap.has('YL_M1') || shiftGroupMap.has('YL_M2'))) {
-          if (!shiftGroupMap.has('YL_M1')) {
-            shiftGroupMap.set('YL_M1', {
-              key: 'YL_M1',
-              shiftId: 'YL_M1',
-              shiftLabel: '男眾班(一)',
-              timeRange: '16:00~18:30',
-              shiftStart: '16:00',
-              quota: 2
-            });
-          }
-          if (!shiftGroupMap.has('YL_M2')) {
-            shiftGroupMap.set('YL_M2', {
-              key: 'YL_M2',
-              shiftId: 'YL_M2',
-              shiftLabel: '男眾班(二)',
-              timeRange: '18:30~20:30',
-              shiftStart: '18:30',
-              quota: 2
-            });
-          }
-        }
-
-        // 若當月完全無班次紀錄，建立預設單一班次分組
-        if (shiftGroupMap.size === 0) {
-          const fallbackRange = location === '東港聯絡處'
-            ? (gType === '男' ? '13:00~17:00' : '08:00~13:00')
-            : (gType === '男' ? '16:00~18:30' : '08:30~16:00');
-          shiftGroupMap.set('DEFAULT', {
-            key: 'DEFAULT',
-            shiftId: 'DEFAULT',
-            shiftLabel: '',
-            timeRange: fallbackRange,
-            shiftStart: extractStartTime(fallbackRange),
-            quota: null
-          });
-        }
-
         // 依起始時間 -> 班次代碼排序，確保早班在左、晚班在右
         const shiftGroups = Array.from(shiftGroupMap.values()).sort((a, b) => {
           const cmpStart = (a.shiftStart || '').localeCompare(b.shiftStart || '');
@@ -856,17 +817,14 @@ export function printDutySchedulePdf({
 
         const isMultiShift = shiftGroups.length > 1;
 
-        // 計算每個班次分組所需欄數（多班次各自依 quota / 實際最大人數；單班次沿用原預設欄數）
+        // 計算每個班次分組所需欄數：嚴格依該月份各班次實際單日最大排班人數決定，避免多餘整欄空格
         shiftGroups.forEach(sg => {
           let maxInGroup = 0;
           Object.values(dayMap).forEach(list => {
             const cnt = list.filter(item => getShiftGroupKey(item) === sg.key).length;
             if (cnt > maxInGroup) maxInGroup = cnt;
           });
-          const defaultGroupCols = isMultiShift
-            ? (sg.quota || 2)
-            : (location === '宜蘭園區' ? 5 : (gType === '男' ? 3 : 4));
-          sg.colCount = Math.max(defaultGroupCols, maxInGroup);
+          sg.colCount = Math.max(1, maxInGroup);
         });
 
         const totalSlotCols = shiftGroups.reduce((sum, sg) => sum + sg.colCount, 0);
@@ -961,6 +919,13 @@ export function printDutySchedulePdf({
             </div>
 
             <table class="duty-sheet">
+              <colgroup>
+                <col class="col-date-w">
+                <col class="col-lunar-w">
+                <col class="col-day-w">
+                ${'<col class="col-slot-w">'.repeat(totalSlotCols)}
+                <col class="col-code-w">
+              </colgroup>
               <thead>
                 <tr>
                   <th rowspan="2" class="th-date">國曆</th>
@@ -1074,6 +1039,10 @@ export function printDutySchedulePdf({
           font-weight: bold;
           color: #000000;
         }
+        .col-date-w { width: 44px; }
+        .col-lunar-w { width: 56px; }
+        .col-day-w { width: 36px; }
+        .col-code-w { width: 26px; }
         .th-date { width: 44px; }
         .th-lunar { width: 56px; }
         .th-day { width: 36px; }
